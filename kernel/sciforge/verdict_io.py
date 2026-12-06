@@ -10,6 +10,17 @@ from __future__ import annotations
 import json
 import re
 
+_CONTROL_BLOCK_RE = re.compile(
+    r"<(task-notification|system-reminder)\b[^>]*>.*?</\1\s*>"
+    r"|<(?:task-notification|system-reminder)\b[^>]*/>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def strip_host_control_blocks(raw: str) -> str:
+    """Remove host runtime notifications that are not scientific output."""
+    return _CONTROL_BLOCK_RE.sub("", raw or "")
+
 
 def balanced_json_objects(raw: str) -> list[str]:
     """Return every complete top-level ``{...}`` object slice in ``raw``.
@@ -22,6 +33,7 @@ def balanced_json_objects(raw: str) -> list[str]:
     if not raw:
         return []
     objs: list[str] = []
+    raw = strip_host_control_blocks(raw)
     depth = 0
     start = -1
     in_str = False
@@ -91,7 +103,7 @@ def first_json(raw: str, preferred_keys: tuple[str, ...] = ()) -> str:
 
 def classify_host_error(raw: str) -> str:
     """Classify non-verdict host failures from raw output or error prose."""
-    low = (raw or "").lower()
+    low = strip_host_control_blocks(raw).lower()
     if "402" in low and any(tok in low for tok in ("credit", "quota", "billing", "payment")):
         return "host_api_402"
     if "429" in low or "rate limit" in low or "too many requests" in low:
@@ -106,7 +118,7 @@ def parse_verdict_dict(raw: str) -> dict | None:
     then fenced ``json`` blocks, then balanced objects in reverse order so a
     trailing verdict object wins over echoed prompt fragments.
     """
-    text = (raw or "").strip()
+    text = strip_host_control_blocks(raw).strip()
     if not text:
         return None
     try:

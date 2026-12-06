@@ -31,6 +31,117 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 from .gates import security_scan_script  # noqa: E402
 
 
+# ---------------- host CLI isolation (S08) ----------------
+
+_HOST_ENV_EXACT = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL",
+    "TERM", "COLORTERM", "VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE",
+    "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+}
+_HOST_ENV_PREFIXES = (
+    "ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_", "DEEPSEEK_", "CODEX_",
+    "CLAUDE_", "ANTIGRAVITY_", "AGY_", "HARNESS_",
+    "SCIFORGE_", "AZURE_OPENAI_", "OLLAMA_",
+)
+
+
+def host_process_env(workspace: Path) -> dict[str, str]:
+    """Build a least-privilege environment for a host CLI child.
+
+    Provider credentials and proxy/certificate settings survive; unrelated
+    secrets do not. Callers can explicitly add variables with
+    ``SCIFORGE_HOST_EXTRA_ENV=KEY1,KEY2``.
+    """
+    env: dict[str, str] = {}
+    for key, value in os.environ.items():
+        if key in _HOST_ENV_EXACT or key.startswith(_HOST_ENV_PREFIXES):
+            env[key] = value
+    for key in os.environ.get("SCIFORGE_HOST_EXTRA_ENV", "").split(","):
+        key = key.strip()
+        if key and key in os.environ:
+            env[key] = os.environ[key]
+
+    ws = Path(workspace).resolve()
+    state = ws / ".sciforge" / "host" / "state"
+    cache = state / "cache"
+    tmp = state / "tmp"
+    for path in (state, cache, tmp):
+        path.mkdir(parents=True, exist_ok=True)
+    env["SCIFORGE_HOST_STATE_DIR"] = str(state)
+    env["XDG_CACHE_HOME"] = str(cache)
+    env["XDG_STATE_HOME"] = str(state)
+    env["TMPDIR"] = str(tmp)
+    no_proxy = [v for v in (env.get("NO_PROXY"), env.get("no_proxy")) if v]
+    for host in ("localhost", "127.0.0.1", "::1"):
+        if host not in no_proxy:
+            no_proxy.append(host)
+    env["NO_PROXY"] = env["no_proxy"] = ",".join(no_proxy)
+    return env
+
+
+def _host_memory_paths(env: dict[str, str]) -> list[Path]:
+    home = Path(env.get("HOME") or Path.home()).resolve()
+    candidates = [
+        home / ".claude" / "memory",
+        home / ".codex" / "memory",
+        home / ".gemini" / "memory",
+    ]
+    for projects in (home / ".claude" / "projects", home / ".codex" / "projects"):
+        if projects.is_dir():
+            candidates.extend(projects.glob("*/memory"))
+    return sorted({p.resolve() for p in candidates if p.exists()})
+
+
+def host_sandbox_cmd(workspace: Path, *, env: dict[str, str] | None = None,
+                     host: str = "") -> list[str] | None:
+    """Wrap a host CLI with OS write isolation for global agent memory.
+
+    Network stays enabled because host CLIs call model APIs. When no supported
+    sandbox exists the caller must disclose the degradation instead of claiming
+    isolation.
+    """
+    if os.environ.get("SCIFORGE_HOST_SANDBOX", "1").strip().lower() in (
+        "0", "false", "no", "off",
+    ):
+        return None
+    env = env or host_process_env(workspace)
+    ws = str(Path(workspace).resolve())
+    memory = _host_memory_paths(env)
+    sysname = platform.system()
+    if sysname == "Darwin":
+        if not shutil.which("sandbox-exec"):
+            return None
+        home = str(Path(env.get("HOME") or Path.home()).resolve())
+        state = env["SCIFORGE_HOST_STATE_DIR"]
+        allow_dirs = [ws, "/tmp", "/private/tmp", state,
+                      f"{home}/.claude", f"{home}/.codex", f"{home}/.gemini",
+                      f"{home}/Library/Caches", f"{home}/Library/Logs"]
+        writes = "".join(f'(allow file-write* (subpath "{p}"))' for p in allow_dirs)
+        denies = "".join(f'(deny file-write* (subpath "{p}"))' for p in memory)
+        profile = (
+            "(version 1)(allow file-read*)(allow process-fork)"
+            "(allow process-exec)(allow signal)(allow sysctl-read)"
+            "(allow network*)" + writes + denies
+        )
+        return ["sandbox-exec", "-p", profile]
+    if sysname == "Linux":
+        bwrap = shutil.which("bwrap")
+        if not bwrap:
+            return None
+        home = str(Path(env.get("HOME") or Path.home()).resolve())
+        cmd = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        if home != "/":
+            cmd += ["--bind", home, home]
+        cmd += ["--bind", ws, ws, "--bind", "/tmp", "/tmp", "--unshare-pid"]
+        for path in memory:
+            cmd += ["--ro-bind", str(path), str(path)]
+        return cmd
+    return None
+
+
 # ---------------- sandbox policy (S07) ----------------
 def _sensitive_home_dirs(ws: Path) -> list[Path]:
     """Sensitive user home directories that agent scripts must never read."""

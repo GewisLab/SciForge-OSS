@@ -44,7 +44,7 @@ Full formulas and thresholds live in [`domain-adaptation-contract.md`](../../../
 - Every claim carries `polarity: positive | boundary | negative`. Only `polarity: positive` claims feed Abstract/contributions/Conclusion; `boundary` claims route to `limitations:`. Main-experiment failures route to KILL-or-PIVOT.
 - External Reviewer Prompt: supply intended claim, assumptions/SymPy method, symbolic steps, numerical sweeps, and caveats; request `{claim_supported: yes|partial|no, fidelity_level: symbolic|numerical|qualitative, what_results_support, what_results_dont_support, missing_evidence, suggested_claim_revision, next_analyses_needed, confidence}`.
 - Fidelity Gate Verdict Routing:
-  - `no` → record postmortem in `findings.md`, update `AGENT_DOC.md`, pivot or redesign.
+  - `no` → record postmortem in `findings.md`, update `.sciforge/RUNSTATE.json` `next_action` when present, pivot or redesign.
   - `partial` → drop/reframe qualitative primary outcomes as conjectures, run supplementary checks, re-evaluate.
   - `yes` → confirm claim and proceed to `/unified-plotting` / `/paper-writing`.
 

@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "scripts": {
+    "scripts/validate_verdicts.py": {
+      "schemas": {
+        "source": "skills/shared-references/schemas",
+        "destination": "schemas",
+        "glob": "*.json"
+      }
+    },
+    "scripts/sciforge_audit.py": {
+      "scripts": [
+        "scripts/check_figure_embedding.py",
+        "scripts/validate_verdicts.py"
+      ]
+    },
+    "scripts/submission_ready.py": {
+      "scripts": [
+        "scripts/validate_verdicts.py",
+        "scripts/s2_ladder_gate.py",
+        "scripts/s2_ablation_gate.py",
+        "scripts/s2_audit.py",
+        "scripts/leakage_scan.py",
+        "scripts/metric_unity_gate.py",
+        "scripts/workspace_hygiene.py",
+        "scripts/doi_gate.py"
+      ],
+      "kernel_packages": [
+        "kernel/sciforge"
+      ],
+      "kernel_config": [
+        "kernel/config/ratelimits.json"
+      ]
+    },
+    "scripts/s2_integrity_gate.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ],
+      "kernel_config": [
+        "kernel/config/providers.json",
+        "kernel/config/ratelimits.json"
+      ]
+    },
+    "scripts/s2_ladder_gate.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ]
+    },
+    "scripts/s2_ablation_gate.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ]
+    },
+    "scripts/s2_audit.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ]
+    },
+    "scripts/smoke_gate.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ]
+    },
+    "scripts/claim_anchor_gate.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ]
+    },
+    "scripts/doi_gate.py": {
+      "kernel_packages": [
+        "kernel/sciforge"
+      ],
+      "kernel_config": [
+        "kernel/config/ratelimits.json"
+      ]
+    },
+    "scripts/gate_all.py": {
+      "scripts": [
+        "scripts/validate_verdicts.py",
+        "scripts/gap_gate.py",
+        "scripts/citation_relevance_gate.py",
+        "scripts/security_scan.py",
+        "scripts/dep_gate.py",
+        "scripts/s2_integrity_gate.py",
+        "scripts/smoke_gate.py",
+        "scripts/s2_ladder_gate.py",
+        "scripts/s2_ablation_gate.py",
+        "scripts/arb_verify.py",
+        "scripts/idea_viability_gate.py",
+        "scripts/metric_unity_gate.py",
+        "scripts/numeric_consistency_gate.py",
+        "scripts/verifiers/formal_verifier.py",
+        "scripts/tdal_compute.py",
+        "scripts/check_figure_embedding.py",
+        "scripts/figure_style_gate.py",
+        "scripts/fantasy_gate.py",
+        "scripts/claim_witness.py",
+        "scripts/leakage_scan.py",
+        "scripts/citation_support.py",
+        "scripts/doi_gate.py",
+        "scripts/fairness_gate.py",
+        "scripts/submission_ready.py",
+        "scripts/sciforge_audit.py",
+        "scripts/completion_gate.py",
+        "scripts/workspace_hygiene.py",
+        "scripts/s2_audit.py",
+        "scripts/claim_anchor_gate.py"
+      ],
+      "kernel_packages": [
+        "kernel/sciforge"
+      ],
+      "kernel_config": [
+        "kernel/config/phasegraph.json",
+        "kernel/config/dependencies.json",
+        "kernel/config/providers.json",
+        "kernel/config/ratelimits.json"
+      ],
+      "schemas": {
+        "source": "skills/shared-references/schemas",
+        "destination": "schemas",
+        "glob": "*.json"
+      }
+    }
+  }
+}

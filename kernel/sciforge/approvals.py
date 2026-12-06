@@ -768,3 +768,28 @@ def underuse(d: dict) -> bool:
     lim = d.get("limits", {})
     return (d.get("api_cost_usd", 0) < 0.5 * lim.get("api_cost_usd_max", 0)
             or d.get("wall_clock_seconds", 0) < 0.5 * lim.get("wall_clock_seconds_max", 0))
+
+
+FINAL_PHASES = frozenset({"13", "14", "15", "15.5", "16"})
+
+
+def api_reserve(d: dict, phase: str) -> float:
+    """API budget reserved for compilation/review/citation/wrap-up phases."""
+    if phase in FINAL_PHASES:
+        return 0.0
+    lim = float((d.get("limits") or {}).get("api_cost_usd_max", 0.0) or 0.0)
+    return 0.15 * lim
+
+
+def reserve_breach(d: dict, phase: str) -> str | None:
+    """Refuse early-phase dispatch once the final-phase reserve is consumed."""
+    if phase in FINAL_PHASES:
+        return None
+    lim = d.get("limits") or {}
+    api_lim = float(lim.get("api_cost_usd_max", 1e18) or 1e18)
+    wall_lim = float(lim.get("wall_clock_seconds_max", 1e18) or 1e18)
+    if api_lim - float(d.get("api_cost_usd", 0.0) or 0.0) < 0.15 * api_lim:
+        return "budget_reserve_exhausted_api_cost"
+    if wall_lim - float(d.get("wall_clock_seconds", 0) or 0.0) < 0.10 * wall_lim:
+        return "budget_reserve_exhausted_wall_clock"
+    return None

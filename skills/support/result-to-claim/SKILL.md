@@ -44,13 +44,13 @@ Mandatory at Phase 10 before `/paper-writing`. Collect symbolic, numerical, expe
 
 ## Workflow
 
-1. **Step 0–1 — Collect Evidence**: read `AGENT_DOC.md` (`DISCIPLINE_CONTEXT = general`), symbolic logs (`src/derivations/`, `derivation_output.md`), `verification_report.md`, `LOGIC_VERIFICATION.json`, `FINAL_PROPOSAL.md`, and live experiment `STATUS.json`/`RESULT.json` (if background job is running, use completed results + mark `"experiment pending"`).
+1. **Step 0–1 — Collect Evidence**: set `DISCIPLINE_CONTEXT = general`, then read symbolic logs (`src/derivations/`, `derivation_output.md`), `verification_report.md`, `LOGIC_VERIFICATION.json`, `FINAL_PROPOSAL.md`, and live experiment `STATUS.json`/`RESULT.json` (if background job is running, use completed results + mark `"experiment pending"`).
 2. **Step 2–3 — External Evaluation & 3-Fidelity Gate**: assess intended claims against evidence; enforce scope qualifiers (`in the tested regime`) and negative-result discipline (`polarity: positive | boundary | negative` — only `positive` claims feed Abstract/contributions; `boundary` routes to `limitations:`; core failures trigger KILL-or-PIVOT).
 3. **Step 3.5 — Logic Audit Attachment**: read `LOGIC_VERIFICATION.json` (`pass | warn | fail | unavailable`); `fail` downgrades confidence to `low`.
 4. **Step 4 — Route & Write**:
    - `yes` → finalize `CLAIMS_FROM_RESULTS.md` + Confidence Assessment;
    - `partial` → drop/reframe qualitative primary claims as conjectures and run supplementary checks;
-   - `no` → record postmortem in `findings.md`, update `AGENT_DOC.md`, pivot or redesign.
+   - `no` → record postmortem in `findings.md`, update `.sciforge/RUNSTATE.json` `next_action` when present, pivot or redesign.
 
 ## Output Protocols
 

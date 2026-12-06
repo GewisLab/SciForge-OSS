@@ -329,6 +329,8 @@ def test_formal_verifier_self_test_and_schema_shape(tmp_path: Path):
     for req in ("audit_skill", "verdict", "reason_code", "summary", "audited_input_hashes", "trace_path", "reviewer_model", "reviewer_reasoning", "generated_at", "details"):
         assert req in rep
     assert rep["verdict"] == "PASS"
+    assert rep["proof_search"] is False
+    assert rep["verification_scope"] == "declared_obligations_only"
 
 
 def test_export_flywheel_cases_collects_and_deduplicates(tmp_path: Path):
@@ -359,6 +361,8 @@ def test_export_flywheel_cases_collects_and_deduplicates(tmp_path: Path):
 def test_regression_harness_runs_single_task():
     res = run_regression.run_suite(task_id="REG-STAT-01")
     assert res["ok"] is True and res["passed"] == 1
+    assert res["suite_kind"] == "mock_regression"
+    assert res["scientific_evidence"] is False
     t = res["tasks"][0]
     assert t["phases_committed"] == 26
     assert t["skills_integrity"] == "PASS"

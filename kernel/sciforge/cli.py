@@ -23,6 +23,16 @@ from .pipeline import DispatchError, Kernel
 from .state import EventLog, LockHeldError, RunState, recover
 
 
+def exit_code_for_result(result: dict) -> int:
+    """Map kernel result states to honest process exit codes."""
+    status = str(result.get("status") or "")
+    if status in ("advanced", "done"):
+        return 0
+    if status in ("halted", "retry_wait", "max_steps"):
+        return 3
+    return 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="sciforge-kernel",
                                  description="SciForge runtime kernel (control plane for skill assets)")
@@ -54,7 +64,7 @@ def main(argv=None) -> int:
     p_res = sub.add_parser("resume", help="replay events and continue a crashed run")
     p_res.add_argument("--workspace", type=Path, required=True)
     p_res.add_argument("--loop", action="store_true")
-    p_res.add_argument("--max-steps", type=int, default=400)
+    p_res.add_argument("--max-steps", type=int, default=4000)
 
     p_st = sub.add_parser("status", help="RUNSTATE + verdict trail + budget summary")
     p_st.add_argument("--workspace", type=Path, required=True)
@@ -220,8 +230,9 @@ def main(argv=None) -> int:
         if k.log.path.exists() and not k.log.verify_chain().get("ok", True):
             print(json.dumps({"status": "blocked", "reason": "event_log_integrity_broken"}, indent=2))
             return 2
-        print(json.dumps(k.step(), indent=2, ensure_ascii=False))
-        return 0
+        result = k.step()
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return exit_code_for_result(result)
     if a.cmd == "resume":
         k = Kernel(a.workspace)
         action = recover(k.log, k.rs, k.ws)
@@ -240,7 +251,7 @@ def main(argv=None) -> int:
                         "reason_code": k.rs.data.get("reason_code", "")})
         r = k.run(max_steps=a.max_steps) if a.loop else k.step()
         print(json.dumps(r, indent=2, ensure_ascii=False))
-        return 0 if r.get("status") in ("advanced", "done", "halted") else 1
+        return exit_code_for_result(r)
     if a.cmd == "status":
         return cmd_status(a)
     if a.cmd == "approve":
@@ -559,7 +570,7 @@ def cmd_run(a) -> int:
     else:
         r = k.step()
     print(json.dumps(r, indent=2, ensure_ascii=False))
-    return 0 if r["status"] in ("advanced", "done", "halted") else 1
+    return exit_code_for_result(r)
 
 
 def cmd_status(a) -> int:

@@ -116,7 +116,7 @@ Write to `.sciforge/audits/INVARIANT_CHECK.md` — a human-readable summary with
 
 ### Step 0: Load DISCIPLINE_CONTEXT
 
-Read `AGENT_DOC.md` for `DISCIPLINE_CONTEXT` block. In OSS, this is **always** `general` (see [`discipline-context.md`](../../shared-references/discipline-context.md)). There is no 4-level fallback — there is only one level. Record `discipline_context: general` in the output JSON for traceability.
+Set `DISCIPLINE_CONTEXT = general` directly. OSS is discipline-agnostic (see [`discipline-context.md`](../../shared-references/discipline-context.md)); there is no 4-level fallback. Record `discipline_context: general` in the output JSON for traceability.
 
 ### Step 1: Determine Phase Boundary
 

@@ -90,6 +90,7 @@ Exit codes
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -101,6 +102,17 @@ from pathlib import Path
 SIX_STATE_VERDICTS = ("PASS", "WARN", "FAIL", "NOT_APPLICABLE", "BLOCKED", "ERROR")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 SCHEMA_DIR = Path(__file__).resolve().parent.parent / "skills" / "shared-references" / "schemas"
+
+
+def _schema_dir() -> Path:
+    """Resolve schemas in-repo, via explicit override, or inside an export."""
+    override = os.environ.get("SCIFORGE_SCHEMA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    package_local = Path(__file__).resolve().parent.parent / "schemas"
+    if package_local.is_dir():
+        return package_local
+    return SCHEMA_DIR
 
 # verdict filename -> metadata
 #   schema:       schema file name in skills/shared-references/schemas/
@@ -594,7 +606,7 @@ def load_na_verdicts(verdicts_dir):
 
 
 def load_schema(schema_name):
-    schema_path = SCHEMA_DIR / schema_name
+    schema_path = _schema_dir() / schema_name
     if not schema_path.is_file():
         return None, "schema file not found: %s" % schema_path
     try:
@@ -732,7 +744,7 @@ def main(argv=None):
     print("SciForge verdict validation")
     print("  directory : %s" % verdicts_dir)
     print("  mode      : %s" % ("strict (WARN => BLOCKED)" if args.strict else "default"))
-    print("  schemas   : %s" % SCHEMA_DIR)
+    print("  schemas   : %s" % _schema_dir())
     print()
 
     name_width = max([len(r[0]) for r in results] + [len(p) for p in pending] + [len(n) for n in na_missing] + [4])

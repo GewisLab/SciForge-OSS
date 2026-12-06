@@ -45,7 +45,7 @@ Mandatory at Phase 5 (before `/theory-derivation` or `/experiment-execution`; ne
 
 1. **Steps 0–6 — Populate & Self-Audit**: load `DISCIPLINE_CONTEXT = general`, draft Sections 1–6 from `FINAL_PROPOSAL.md` + `IDEA_DAG.json`, block any CRITICAL `LEAKY` logic gap on primary outcomes, verify mandatory `software_stack`/`parameter_availability`/`seed_strategy`.
 2. **Step 7 — Hash Lock & Forced Human Approval**: compute `SHA256(Section 3 + §3.5/§3.6)` → write `methods/REGISTRY_HASH.txt` (and `.sciforge/verdicts/REGISTRY_HASH.txt`), present registry for explicit human approval, and append `INITIAL_APPROVAL` to `.sciforge/APPROVAL_LOG.txt`. Without approval, status stays `DRAFT` and downstream phases BLOCK.
-3. **Steps 8–11 — Derive Bindings & Persist**: emit `METHOD_BINDING.md`, `OUTCOME_CLASSIFICATION.md`, `EXPERIMENT_MATRIX.json`, `.sciforge/verdicts/EVALUATION_PROTOCOL.json`, update `AGENT_DOC.md`, and notify `/theory-derivation`, `/leakage-audit`, `/result-to-claim`, `/invariant-check`.
+3. **Steps 8–11 — Derive Bindings & Persist**: emit `METHOD_BINDING.md`, `OUTCOME_CLASSIFICATION.md`, `EXPERIMENT_MATRIX.json`, `.sciforge/verdicts/EVALUATION_PROTOCOL.json`, record the registry hash/approval status in `.sciforge/APPROVAL_LOG.txt` (and `.sciforge/RUNSTATE.json` when present), and notify `/theory-derivation`, `/leakage-audit`, `/result-to-claim`, `/invariant-check`.
 
 ## Hash Lock Mechanism
 

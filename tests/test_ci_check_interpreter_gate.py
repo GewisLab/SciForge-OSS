@@ -52,7 +52,7 @@ def _run(python: str, *args: str) -> subprocess.CompletedProcess:
 
 def _has_suite_deps(python: str) -> bool:
     proc = subprocess.run(
-        [python, "-c", "import pytest, matplotlib, numpy"],
+        [python, "-c", "import pytest, PIL, matplotlib, numpy, flint"],
         capture_output=True, text=True, timeout=120)
     return proc.returncode == 0
 
@@ -74,7 +74,7 @@ def test_the_venv_interpreter_reports_environment_pass():
 
 def _missing_suite_deps(python: str) -> list[str]:
     missing = []
-    for dep in ("pytest", "matplotlib", "numpy"):
+    for dep in ("pytest", "PIL", "matplotlib", "numpy", "flint"):
         proc = subprocess.run(
             [python, "-c", f"import {dep}"],
             capture_output=True, text=True, timeout=60,

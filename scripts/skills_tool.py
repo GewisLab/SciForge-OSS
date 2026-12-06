@@ -51,6 +51,8 @@ DESC_MAX_CHARS = 1024
 COMPAT_MAX_CHARS = 500
 BODY_RECOMMENDED_LINES = 500
 BODY_MAX_BYTES = 24576
+EXPORT_MAX_BYTES = 8 * 1024 * 1024
+RUNTIME_MANIFEST_REL = Path("scripts/gate_runtime_manifest.json")
 
 # `v1.2`, `v3.10`, `v1.7.0` … anywhere in a description or a "Status (vX.Y)"
 # line. A skill description is an index, not a changelog; the package version
@@ -331,6 +333,33 @@ def check_skills(root: Path) -> tuple[bool, list[str]]:
                 f"{rel}: body has a versioned 'Status (vX.Y)' line ({len(status_drift)} "
                 "occurrence) — state the current behaviour without a release tag"
             )
+
+    # Runtime export manifest is part of the shipped contract for full repos.
+    if (root / "kernel" / "sciforge").is_dir():
+        manifest_path = root / RUNTIME_MANIFEST_REL
+        if not manifest_path.is_file():
+            errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: missing runtime dependency manifest")
+        else:
+            try:
+                runtime = json.loads(manifest_path.read_text(encoding="utf-8"))
+                entries = runtime.get("scripts", {})
+                for script_rel, entry in entries.items():
+                    if not (root / script_rel).is_file():
+                        errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: missing script {script_rel}")
+                    for dep in entry.get("scripts", []):
+                        if not (root / dep).is_file():
+                            errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: missing dependency {dep}")
+                    for pkg_rel in entry.get("kernel_packages", []):
+                        if not (root / pkg_rel).is_dir():
+                            errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: missing package {pkg_rel}")
+                    for cfg_rel in entry.get("kernel_config", []):
+                        if not (root / cfg_rel).is_file():
+                            errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: missing config {cfg_rel}")
+                    schemas = entry.get("schemas") or {}
+                    if schemas and not (root / schemas.get("source", "")).is_dir():
+                        errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: missing schema directory")
+            except (OSError, ValueError, AttributeError) as exc:
+                errors.append(f"{RUNTIME_MANIFEST_REL.as_posix()}: invalid ({exc})")
 
     # Multi-skill flat discovery directories
     expected_map = {p.parent.name: p.parent for p in sub_skills}
@@ -651,6 +680,92 @@ def _vendor_repo_script(root: Path, dst_root: Path, rel_script: str, vendored_as
                 vendored_assets.append(dep_rel)
 
 
+def _load_runtime_manifest(root: Path) -> dict:
+    path = root / RUNTIME_MANIFEST_REL
+    if not path.is_file():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc.get("scripts", {}) if isinstance(doc, dict) else {}
+
+
+def _copy_runtime_file(root: Path, dst_root: Path, src_rel: str,
+                       dst_rel: str, vendored_assets: list[str]) -> None:
+    src = (root / src_rel).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"runtime dependency missing: {src_rel}")
+    try:
+        src.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"runtime dependency escapes repository: {src_rel}") from exc
+    dst = dst_root / dst_rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    if dst_rel not in vendored_assets:
+        vendored_assets.append(dst_rel)
+
+
+def _vendor_runtime_closure(root: Path, dst_root: Path, rel_script: str,
+                            vendored_assets: list[str], manifest: dict,
+                            seen: set[str] | None = None) -> None:
+    seen = seen if seen is not None else set()
+    if rel_script in seen:
+        return
+    seen.add(rel_script)
+    _vendor_repo_script(root, dst_root, rel_script, vendored_assets)
+    entry = manifest.get(rel_script) or {}
+    for dep in entry.get("scripts", []):
+        _vendor_runtime_closure(root, dst_root, dep, vendored_assets, manifest, seen)
+    for pkg_rel in entry.get("kernel_packages", []):
+        pkg = root / pkg_rel
+        if not pkg.is_dir():
+            raise FileNotFoundError(f"runtime package missing: {pkg_rel}")
+        for src in sorted(pkg.rglob("*.py")):
+            src_rel = src.relative_to(root).as_posix()
+            _copy_runtime_file(root, dst_root, src_rel, src_rel, vendored_assets)
+    for cfg_rel in entry.get("kernel_config", []):
+        _copy_runtime_file(root, dst_root, cfg_rel, cfg_rel, vendored_assets)
+    schemas = entry.get("schemas")
+    if schemas:
+        src_dir = root / schemas["source"]
+        if not src_dir.is_dir():
+            raise FileNotFoundError(f"schema directory missing: {schemas['source']}")
+        for src in sorted(src_dir.glob(schemas.get("glob", "*.json"))):
+            dst_rel = (Path(schemas.get("destination", "schemas")) / src.name).as_posix()
+            _copy_runtime_file(root, dst_root, src.relative_to(root).as_posix(),
+                               dst_rel, vendored_assets)
+
+
+def _write_export_manifest(dst_root: Path, info: dict) -> dict:
+    files = []
+    total = 0
+    for path in sorted(p for p in dst_root.rglob("*") if p.is_file()):
+        if path.name == "EXPORT_MANIFEST.json":
+            continue
+        size = path.stat().st_size
+        total += size
+        files.append({
+            "path": path.relative_to(dst_root).as_posix(),
+            "bytes": size,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        })
+    doc = {
+        "schema_version": 1,
+        "skill": info["skill"],
+        "profile": info["profile"],
+        "files": files,
+        "total_bytes": total,
+        "max_bytes": EXPORT_MAX_BYTES,
+        "references": info.get("references", []),
+        "assets": info.get("assets", []),
+    }
+    (dst_root / "EXPORT_MANIFEST.json").write_text(
+        json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return doc
+
+
 def export_one_skill(
     root: Path,
     skill_md: Path,
@@ -661,6 +776,7 @@ def export_one_skill(
 ) -> dict:
     """Export one skill into ``<out_root>/<skill-name>/`` with all links self-contained."""
     root = root.resolve()
+    runtime_manifest = _load_runtime_manifest(root)
     skill_dir = skill_md.parent.resolve()
     skill_name = skill_dir.name
     dst_root = (out_root / skill_name).resolve()
@@ -803,19 +919,29 @@ def export_one_skill(
 
     if profile == "agentskills":
         for rel_sc in sorted(referenced_scripts):
-            _vendor_repo_script(root, dst_root, rel_sc, vendored_assets)
+            _vendor_runtime_closure(root, dst_root, rel_sc, vendored_assets,
+                                    runtime_manifest)
 
     # Post-export self-containment verification
-    verify_errors = verify_exported_skill(dst_root, profile=profile)
-    return {
+    info = {
         "skill": skill_name,
         "path": str(dst_root),
         "profile": profile,
         "references": sorted(vendored_refs),
         "assets": sorted(vendored_assets),
         "non_md_inlined": sorted(set(stripped_non_md)),
-        "errors": verify_errors,
+        "errors": verify_exported_skill(dst_root, profile=profile),
     }
+    if profile == "agentskills":
+        export_manifest = _write_export_manifest(dst_root, info)
+        info["size_bytes"] = export_manifest["total_bytes"]
+        if export_manifest["total_bytes"] > EXPORT_MAX_BYTES:
+            info["errors"].append(
+                f"export exceeds {EXPORT_MAX_BYTES} bytes: {export_manifest['total_bytes']}")
+    else:
+        info["size_bytes"] = sum(
+            p.stat().st_size for p in dst_root.rglob("*") if p.is_file())
+    return info
 
 
 def verify_exported_skill(skill_root: Path, *, profile: str = "agentskills") -> list[str]:
@@ -839,6 +965,27 @@ def verify_exported_skill(skill_root: Path, *, profile: str = "agentskills") -> 
     fm, _body, fm_errs = parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
     if fm_errs or not fm or not fm.get("name") or not fm.get("description"):
         errors.append(f"SKILL.md: invalid frontmatter ({'; '.join(fm_errs) or 'missing name/description'})")
+
+    manifest_path = skill_root / "EXPORT_MANIFEST.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"EXPORT_MANIFEST.json: unreadable ({exc})")
+            manifest = None
+        if isinstance(manifest, dict):
+            for row in manifest.get("files", []):
+                rel = str(row.get("path") or "")
+                path = skill_root / rel
+                if not rel or not path.is_file():
+                    errors.append(f"EXPORT_MANIFEST.json: missing file {rel}")
+                    continue
+                if path.stat().st_size != row.get("bytes"):
+                    errors.append(f"EXPORT_MANIFEST.json: size mismatch {rel}")
+                elif hashlib.sha256(path.read_bytes()).hexdigest() != row.get("sha256"):
+                    errors.append(f"EXPORT_MANIFEST.json: hash mismatch {rel}")
+            if int(manifest.get("total_bytes") or 0) > int(manifest.get("max_bytes") or EXPORT_MAX_BYTES):
+                errors.append("EXPORT_MANIFEST.json: package exceeds size cap")
 
     img_re = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
     for p in sorted(skill_root.rglob("*")):

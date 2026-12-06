@@ -330,6 +330,8 @@ def test_audit_method_code_parity(tmp_path: Path):
         "def mystery_nonexistent_widget():\n    pass\n")
     rep = audit.method_code_parity(ws)
     assert rep["status"] == "PASS" and rep["ratio"] >= 0.8
+    assert rep["parity_kind"] == "lexical_token_coverage"
+    assert rep["behavioral_parity"] is False
 
 
 def test_audit_full_run_writes_trail(tmp_path: Path):

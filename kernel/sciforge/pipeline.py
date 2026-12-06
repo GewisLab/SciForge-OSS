@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -30,9 +31,11 @@ from pathlib import Path
 
 from . import bundle as bundle_mod
 from . import dispatch as dispatch_mod
+from . import execution as execution_mod
 from . import gates as gates_mod
+from . import host_retry
 from . import verdict_io
-from .approvals import Approvals, accrue, breach, init_budget, underuse
+from .approvals import Approvals, accrue, breach, init_budget, reserve_breach, underuse
 from .dag import GRAPH_PATH, PhaseGraph
 from .state import EventLog, RunState, recover, release_lock, take_lock
 
@@ -486,6 +489,25 @@ class Kernel:
         if ph.get("kernel_native"):
             return self._native(pid, ph)
 
+        retry = None
+        if self.rs.data.get("host") in dispatch_mod.BG_HOSTS:
+            retry = host_retry.pending_retry(self.log, pid)
+        if retry is not None:
+            if float(retry.get("not_before") or 0.0) > time.time():
+                return Verdict(
+                    "BLOCKED",
+                    reason_code=f"host_retry_wait:{pid}",
+                    notes=(f"retry {retry.get('retry_index')} for "
+                           f"{retry.get('failure_class')} is waiting until "
+                           f"{retry.get('not_before')}"),
+                )
+            ph = dict(ph)
+            ph["_retry"] = retry
+            ph["_repair_only"] = retry.get("failure_class") == "host_output_protocol"
+            if ph["_repair_only"]:
+                ph["model_tier"] = "FAST"
+                ph["max_turns"] = 20
+
         # Routing-aware skip (orchestrator phase-mode table, v5.0): phases that
         # declare skip_on_route SKIP under that route — no dispatch, no gate
         # demand (theory-only legitimately never produces RESULT.json/STATUS.json).
@@ -508,6 +530,10 @@ class Kernel:
                 pass  # unusable provider config => fall through to host dispatch
 
         b = self.budget
+        reserved = reserve_breach(b, pid)
+        if reserved:
+            return Verdict("ERROR", reason_code=reserved,
+                           notes=f"phase {pid} refused: final-phase budget reserve reached")
         # v1.7.1: ideation/toy phases receive the cross-run failure memory as
         # pointer hints (lessons were written since v1.4.0 but never consumed;
         # the sota driver and phase 2/6b now both read the same index).
@@ -529,6 +555,14 @@ class Kernel:
             if mc_path.is_file():
                 hints = hints or {}
                 hints["meta_critique"] = str(mc_path.relative_to(self.ws))
+        if pid in ("6b", "6c") and self._claim_mode() == "sota":
+            from . import sota
+            if sota.load_target(self.ws) is None:
+                return Verdict("ERROR", reason_code="sota_target_missing",
+                               notes="claim_mode=sota requires .sciforge/verdicts/SOTA_TARGET.json")
+            hints = hints or {}
+            hints["sota_next_variants"] = json.dumps(sota.next_variants(
+                self.ws, self.rs.data.get("problem", ""), k=3), ensure_ascii=False)
         if pid in ("6b", "6c"):
             arch_path = self.ws / ".sciforge" / "audits" / "CANDIDATE_ARCHIVE.json"
             if arch_path.is_file():
@@ -571,9 +605,11 @@ class Kernel:
     # kernel must not block a foreground subprocess on it. Launch once, poll per
     # step; a dead kernel orphan-harms nothing (the host child survives and
     # a re-launched kernel adopts its result from the outfile).
-    def _host_cmd(self, pid: str, ph: dict, bundle: Path | None = None) -> tuple[list[str], str]:
+    def _host_cmd(self, pid: str, ph: dict, bundle: Path | None = None) -> tuple[list[str], str, dict[str, str]]:
         prompt = self._phase_prompt(pid, ph, bundle=bundle)
-        return dispatch_mod.build_host_cmd(
+        env = execution_mod.host_process_env(self.ws)
+        env["PYTHONPATH"] = str(REPO_ROOT / "kernel")
+        cmd, binname = dispatch_mod.build_host_cmd(
             pid,
             ph,
             prompt,
@@ -581,7 +617,9 @@ class Kernel:
             budget=self.budget,
             bundle=bundle,
             verdict_out=self._verdict_out_path(pid),
+            env=env,
         )
+        return cmd, binname, env
 
     def _verdict_out_path(self, pid: str) -> Path:
         return self.ws / ".sciforge" / "host" / f"phase_{pid.replace('.', '_')}.verdict_out.json"
@@ -606,7 +644,7 @@ class Kernel:
             cap = int(os.environ.get("SCIFORGE_HOST_PHASE_TIMEOUT", "7200"))
             if alive and time.time() - meta.get("started_at", 0) > cap:
                 try:
-                    os.kill(int(meta["pid"]), 9)  # stuck child (observed: claude
+                    _kill_host_child(int(meta["pid"]))
                 except ProcessLookupError:       # wrote an error line then hung)
                     pass
                 job.unlink()
@@ -616,7 +654,7 @@ class Kernel:
             stalled, stall_reason = dispatch_mod.check_host_stall(meta, outfile, vout)
             if alive and stalled:
                 try:
-                    os.kill(int(meta["pid"]), 9)
+                    _kill_host_child(int(meta["pid"]))
                 except ProcessLookupError:
                     pass
                 job.unlink()
@@ -651,7 +689,9 @@ class Kernel:
                 missing_out = True
                 result = ""
             except json.JSONDecodeError:
-                result, cost = raw[:4000], 0.0
+                result, cost = verdict_io.strip_host_control_blocks(raw)[:4000], 0.0
+            if isinstance(result, str):
+                result = verdict_io.strip_host_control_blocks(result)
             if vout.is_file():
                 try:
                     v_file = self._parse_verdict_json(vout.read_text(errors="replace"))
@@ -666,23 +706,37 @@ class Kernel:
                     })
                     return v_file
             if missing_out:
-                return Verdict("ERROR", reason_code="host_no_output",
-                               notes=f"{meta.get('bin')} died leaving no output")
+                v = Verdict("ERROR", reason_code="host_no_output",
+                            notes=f"{meta.get('bin')} died leaving no output")
+                v._host_raw = raw
+                return v
             v = self._parse_verdict_json(result)
             if v.v == "ERROR" and not v.reason_code:
-                v.reason_code = self._classify_host_error(f"{raw}\n{result}")
+                v.reason_code = self._classify_host_error(
+                    f"{verdict_io.strip_host_control_blocks(raw)}\n{result}")
             v.cost_usd = v.cost_usd or cost or None
+            v._host_raw = raw
             self.log.emit(pid, "host_result", {
                 "raw": str(result)[:2000],
                 "cost_usd": cost,
                 "reason_code": v.reason_code,
             })
             return v
-        cmd, binname = self._host_cmd(pid, ph, bundle=bundle)
+        cmd, binname, host_env = self._host_cmd(pid, ph, bundle=bundle)
         # claude absent -> fall back to manual bundle protocol (host answers done.json)
         import shutil as _sh
         if _sh.which(cmd[0]) is None:
             return self._dispatch_host_file(pid, bundle)
+        if ph.get("_retry"):
+            host_retry.mark_started(self.log, pid, int(ph["_retry"]["retry_seq"]))
+        sandbox = execution_mod.host_sandbox_cmd(self.ws, env=host_env, host=binname)
+        if sandbox:
+            cmd = sandbox + cmd
+        else:
+            self.log.emit(pid, "host_isolation_degraded", {
+                "host": binname,
+                "reason": "no supported OS sandbox; global memory write isolation not enforced",
+            })
         vout.unlink(missing_ok=True)
         try:
             if outfile.exists() and outfile.stat().st_size > 0:
@@ -694,7 +748,7 @@ class Kernel:
         with open(outfile, "wb") as of:
             proc = subprocess.Popen(cmd, stdout=of, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, cwd=str(self.ws),
-                                    env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "kernel")},
+                                    env=host_env,
                                     start_new_session=True)
         job.write_text(json.dumps({"pid": proc.pid, "bin": binname,
                                    "started_at": time.time(), "phase": pid}))
@@ -788,16 +842,66 @@ class Kernel:
         return Verdict("BLOCKED", reason_code=f"await_host:{pid}",
                        notes=f"host must answer {done.relative_to(self.ws)} per bundle {bundle.relative_to(self.ws)}")
 
+    def _claim_mode(self) -> str:
+        return str(self._run_flags().get("claim_mode") or "attribution")
+
+    def _sota_iteration_decision(self, pid: str) -> dict | None:
+        """Record one evidence-backed SOTA iteration and decide 6c flow."""
+        if pid != "6c" or self._claim_mode() != "sota":
+            return None
+        from . import sota
+        path = self.ws / sota.ITERATION_REL
+        if not path.is_file():
+            return {"action": "exhausted", "id": "SOTA-ITER",
+                    "reason_code": "sota_iteration_missing"}
+        artifact_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        previous = [
+            e for e in self.log.replay()
+            if e.get("kind") == "sota_iteration_recorded"
+            and (e.get("payload") or {}).get("artifact_sha256") == artifact_sha
+        ]
+        state = sota.load_state(self.ws)
+        if previous and state.get("status") == "open":
+            return {"action": "exhausted", "id": "SOTA-ITER",
+                    "reason_code": "sota_iteration_repeated"}
+        if not previous:
+            try:
+                rec = sota.record_validated_iteration(self.ws)
+            except Exception as exc:
+                return {"action": "exhausted", "id": "SOTA-ITER",
+                        "reason_code": "sota_iteration_invalid",
+                        "notes": str(exc)[:400]}
+            self.log.emit(pid, "sota_iteration_recorded", {
+                "artifact_sha256": artifact_sha,
+                "variant": rec.get("variant"),
+                "headline": rec.get("headline"),
+                "promoted": rec.get("promoted"),
+                "state_status": sota.load_state(self.ws).get("status"),
+            })
+            state = sota.load_state(self.ws)
+        if state.get("status") == "open":
+            self.log.emit(pid, "loopback", {
+                "id": "SOTA-ITER", "target": "6b", "class": "SOTA",
+            })
+            return {"action": "loopback", "id": "SOTA-ITER", "target": "6b"}
+        if not state.get("best"):
+            return {"action": "exhausted", "id": "SOTA-ITER",
+                    "reason_code": "sota_no_promotion"}
+        return {"action": "none"}
+
     def _phase_prompt(self, pid, ph, bundle: Path | None = None) -> str:
         b = bundle if bundle is not None else bundle_mod.build(self.ws, ph, self.budget)
         vout_rel = f".sciforge/host/phase_{pid.replace('.', '_')}.verdict_out.json"
-        return (f"You are executing SciForge-OSS pipeline phase {pid} ({ph['name']}) "
-                f"as the host agent. Follow the pointer-load bundle EXACTLY; read "
-                f"{b} first. Repo root: {REPO_ROOT}. Workspace: {self.ws}. "
-                f"Write all scratch/temp/output files strictly inside {self.ws} "
-                f"(never create files inside {REPO_ROOT}). "
-                f"Before finishing, write the single JSON verdict object to {vout_rel} "
-                f"AND emit ONLY that JSON verdict object as your FINAL message.")
+        prompt = (f"You are executing SciForge-OSS pipeline phase {pid} ({ph['name']}) "
+                  f"as the host agent. Follow the pointer-load bundle EXACTLY; read "
+                  f"{b} first. Repo root: {REPO_ROOT}. Workspace: {self.ws}. "
+                  f"Write all scratch/temp/output files strictly inside {self.ws} "
+                  f"(never create files inside {REPO_ROOT}). "
+                  f"Before finishing, write the single JSON verdict object to {vout_rel} "
+                  f"AND emit ONLY that JSON verdict object as your FINAL message.")
+        if ph.get("_retry"):
+            prompt += host_retry.repair_instruction(ph["_retry"])
+        return prompt
 
     @staticmethod
     def _parse_verdict_json(raw: str) -> Verdict:
@@ -1627,6 +1731,10 @@ class Kernel:
         Budget accounting, the `loopback` event and the KILL_DECISIONS.jsonl
         record happen exactly once per firing, here.
         """
+        if v.v == "PASS":
+            sota_decision = self._sota_iteration_decision(pid)
+            if sota_decision is not None:
+                return sota_decision
         blocks = self._declared_loopbacks(pid)
         if not blocks:
             return {"action": "none"}
@@ -2303,8 +2411,8 @@ class Kernel:
             # await_host or checkpoint: not a failure — boundary not attempted
             self.log.emit(pid, "halted", {"reason": v.reason_code or v.notes})
             self.rs.write()
-            if str(v.reason_code).startswith("await_host"):
-                time.sleep(5)  # background host job: poll throttle, no busy-wait
+            if str(v.reason_code).startswith(("await_host", "host_retry_wait")):
+                time.sleep(5)  # background host job / retry backoff: no busy-wait
             return {"status": "halted", "phase": pid, "reason": v.reason_code or v.notes}
         return self._finalize_step_verdict(pid, ph, v, cache_f, pending_kill_f, from_cache)
 
@@ -2324,6 +2432,26 @@ class Kernel:
                                                "api_cost_usd": b_early.get("api_cost_usd")})
                 return {"status": "blocked", "phase": pid,
                         "reason": br_early, "reason_code": br_early}
+        if (v.v == "ERROR" and not from_cache and not br_early
+                and self.rs.data.get("host") in dispatch_mod.BG_HOSTS):
+            bundle_path = (self.ws / ".sciforge" / "refine-logs" /
+                           f"phase_{pid.replace('.', '_')}.bundle.md")
+            retry = host_retry.schedule(
+                self.log, pid, bundle_path, v.reason_code,
+                getattr(v, "_host_raw", "") or v.notes,
+            )
+            if retry is not None:
+                self.rs.update(next_action=(
+                    f"retry phase {pid} after {retry['delay_s']}s "
+                    f"({retry['failure_class']})"))
+                self.rs.write()
+                return {
+                    "status": "retry_wait",
+                    "phase": pid,
+                    "reason_code": retry["failure_class"],
+                    "retry_index": retry["retry_index"],
+                    "retry_after_s": retry["delay_s"],
+                }
         d = self.apply_loopbacks(pid, v)
         if pid in ("2.5", "3", "14") and (v.v in ("WARN", "FAIL") or d.get("action") == "loopback"):
             try:
@@ -2585,7 +2713,7 @@ class Kernel:
         steps = 0
         while steps < max_steps:
             r = self.step()
-            if r["status"] == "halted":
+            if r["status"] in ("halted", "retry_wait"):
                 polls += 1
                 if polls > max_polls:
                     self.rs.status = "paused_blocked"
@@ -2593,12 +2721,25 @@ class Kernel:
                     self.rs.write()
                     return {"status": "error", "phase": r.get("phase"),
                             "notes": "host job stuck past poll cap"}
+                if r["status"] == "retry_wait":
+                    time.sleep(min(5.0, max(0.0, float(r.get("retry_after_s") or 0.0))))
                 continue
             polls = 0
             steps += 1
             if r["status"] in ("done", "blocked", "error", "blocked_checkpoint"):
                 return r
         return {"status": "max_steps"}
+
+
+def _kill_host_child(pid: int) -> None:
+    """Kill a host process group started with ``start_new_session=True``."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (AttributeError, ProcessLookupError):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def _child_alive(pid: int) -> bool:

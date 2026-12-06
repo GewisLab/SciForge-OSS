@@ -136,9 +136,20 @@ def resolve_phase_guardrails(
         used = budget.get("api_cost_usd", 0.0)
         try:
             if lim is not None:
-                rem = max(0.25, float(lim) - float(used or 0.0))
+                from .approvals import api_reserve
+                reserve = api_reserve(budget, str(ph.get("id") or ""))
+                rem = max(0.25, float(lim) - float(used or 0.0) - reserve)
         except (TypeError, ValueError):
             rem = None
+
+    if ph.get("_repair_only"):
+        repair_budget = min(2.0, rem) if rem is not None else 2.0
+        if raw_cap:
+            try:
+                repair_budget = min(repair_budget, float(raw_cap))
+            except ValueError:
+                pass
+        return 20, round(max(0.25, repair_budget), 2)
 
     if raw_cap:
         try:

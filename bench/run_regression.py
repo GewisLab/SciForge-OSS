@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Multi-domain end-to-end regression harness driving the production 26-node Kernel.
+"""Offline mock-regression smoke harness for the production 26-node Kernel.
 
-Runs offline scripted mock-host tasks defined in ``bench/regression_suite.json``,
-verifying full 26-phase DAG completion, production ``skills_pack`` snapshot
-integrity, and formal symbolic proof obligations on every task.
+This is not a scientific benchmark. Tasks, metrics, PDFs, and verdicts are
+scripted fixtures used only to detect state-machine, packaging, and gate
+regressions. It must never be cited as evidence of research capability.
 
 Usage:
     .venv/bin/python bench/run_regression.py --json
@@ -330,6 +330,8 @@ def run_suite(suite_path: Path = DEFAULT_SUITE, *, task_id: str = "all", out_dir
 
     passed = sum(1 for r in results if r["ok"])
     return {
+        "suite_kind": suite.get("suite_kind", "mock_regression"),
+        "scientific_evidence": False,
         "ok": passed == len(results) and bool(results),
         "total": len(results),
         "passed": passed,
@@ -338,7 +340,7 @@ def run_suite(suite_path: Path = DEFAULT_SUITE, *, task_id: str = "all", out_dir
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="SciForge-OSS offline multi-domain regression suite")
+    ap = argparse.ArgumentParser(description="SciForge-OSS offline mock-regression smoke suite")
     ap.add_argument("--suite", type=Path, default=DEFAULT_SUITE)
     ap.add_argument("--task", default="all", help="Task id or 'all'")
     ap.add_argument("--out-dir", type=Path, default=None, help="Optional workspace output dir")

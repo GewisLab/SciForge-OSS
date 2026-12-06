@@ -572,7 +572,7 @@ def check_environment(root: Path) -> tuple[bool, list[str]]:
 
 # What the two interpreter-sensitive legs need. Kept as import names so the
 # message can name exactly what is absent rather than saying "dependencies".
-_SUITE_DEPS = ("pytest", "matplotlib", "numpy")
+_SUITE_DEPS = ("pytest", "PIL", "matplotlib", "numpy", "flint")
 
 
 def _missing_suite_deps() -> list[str]:

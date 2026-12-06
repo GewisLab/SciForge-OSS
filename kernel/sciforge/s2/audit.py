@@ -11,13 +11,11 @@ mechanical halves we were missing:
    ladder's GOOD claim must survive re-derivation; the evaluation protocol
    must declare a held-out/split discipline when experiments exist.
 
-2. method_code_parity — the method section (METHOD_REGISTRY.md / method
-   text) names operations (`backticked`, snake_case, camelCase tokens);
-   every such token must actually appear in the released code (src/,
-   experiments/). The reverse direction (code symbols never mentioned) is
-   reported for information. PASS requires >=80% of claimed tokens to land —
-   a method paragraph describing machinery that does not exist is the
-   classic reward-hacking surface.
+2. method_code_parity — a LEXICAL token-coverage check, not AST or
+   behavioral parity. The method section names operations; every such token
+   must appear in the released code. PASS requires >=80% token coverage. This
+   can catch missing names but cannot prove operator, hyperparameter, or
+   data-flow equivalence.
 
 Output: `.sciforge/audits/AUDIT_TRAIL.json`; enforced at wrap-up by
 `scripts/s2_audit.py` (SKIP when no experiments — the audit is about claims
@@ -186,6 +184,8 @@ def method_code_parity(ws: Path) -> dict:
                    if not re.search(rf"\b{re.escape(f)}\b", text)][:40]
     status = "PASS" if ratio >= PARITY_MIN_RATIO else "FAIL"
     return {"status": status, "ratio": round(ratio, 3),
+            "parity_kind": "lexical_token_coverage",
+            "behavioral_parity": False,
             "claimed": len(tokens), "matched": len(matched),
             "unmatched": unmatched[:40],
             "unmentioned_functions": unmentioned,
@@ -205,6 +205,8 @@ def run_full_audit(ws: Path) -> dict:
               ("PASS" if "PASS" in statuses else "SKIP")
     doc = {"schema_version": SCHEMA_VERSION, "overall": overall,
            "reward_hacking": hacking, "method_code_parity": parity,
+           "parity_kind": "lexical_token_coverage",
+           "behavioral_parity": False,
            "ts": time.time(),
            "rule": "FAIL blocks wrap-up; SKIP only when no experiment claims exist"}
     p = ws / AUDIT_REL

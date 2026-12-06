@@ -124,7 +124,7 @@ If `methods/METHOD_REGISTRY.md` does not exist, **ABORT and tell the user to run
 
 ### Step 0: Load DISCIPLINE_CONTEXT
 
-Read `AGENT_DOC.md` for `DISCIPLINE_CONTEXT` block. In OSS, this is **always** `general` (see [`discipline-context.md`](../../shared-references/discipline-context.md)). There is no overlay to load — the universal Type I + Type IV checks are inlined below.
+Set `DISCIPLINE_CONTEXT = general` directly. OSS is discipline-agnostic (see [`discipline-context.md`](../../shared-references/discipline-context.md)); there is no overlay to load. The universal Type I + Type IV checks are inlined below.
 
 ### Step 1: Locate the Artifacts
 

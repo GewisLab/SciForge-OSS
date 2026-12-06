@@ -1,6 +1,8 @@
 {
   "schema_version": "1.0",
-  "description": "Offline multi-domain end-to-end regression suite driving the production 26-node Kernel via scripted mock host.",
+  "suite_kind": "mock_regression",
+  "scientific_evidence": false,
+  "description": "Offline scripted mock-host regression suite for state-machine, packaging, and gate checks; not a scientific benchmark.",
   "tasks": [
     {
       "id": "REG-STAT-01",

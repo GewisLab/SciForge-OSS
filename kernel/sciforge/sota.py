@@ -22,7 +22,9 @@ Machine artifacts:
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import time
 from pathlib import Path
 
@@ -33,6 +35,8 @@ from .s2 import ladder as ladder_mod
 
 TARGET_REL = Path(".sciforge") / "verdicts" / "SOTA_TARGET.json"
 STATE_REL = Path(".sciforge") / "audits" / "SOTA_STATE.json"
+ITERATION_REL = Path(".sciforge") / "verdicts" / "SOTA_ITERATION.json"
+VALIDATED_REL = Path(".sciforge") / "audits" / "SOTA_ITERATION_VALIDATED.json"
 DEFAULT_MAX_ITER = 12
 DEFAULT_PLATEAU = 3
 
@@ -187,6 +191,107 @@ def record_iteration(ws: Path, variant: str, legs: dict[str, dict],
                                 else "iteration_budget")
     save_state(ws, state)
     return rec
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _metric_value(doc: dict, dotted: str):
+    cur = doc
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            raise ValueError(f"metric path not found: {dotted}")
+        cur = cur[part]
+    return cur
+
+
+def record_validated_iteration(ws: Path) -> dict:
+    """Validate host-declared evidence, extract scores, then record once.
+
+    The host may only declare evidence paths and metric paths. Scores and
+    promotion decisions are read/written by the kernel, never trusted from the
+    host artifact.
+    """
+    ws = Path(ws).resolve()
+    target_path = ws / TARGET_REL
+    iteration_path = ws / ITERATION_REL
+    target = load_target(ws)
+    if target is None:
+        raise ValueError("SOTA_TARGET.json missing")
+    try:
+        doc = json.loads(iteration_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"SOTA_ITERATION.json unreadable: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("SOTA_ITERATION.json must be an object")
+    target_hash = _sha256_file(target_path)
+    if doc.get("target_sha256") != target_hash:
+        raise ValueError("SOTA_ITERATION target hash mismatch")
+    variant = str(doc.get("variant") or "").strip()
+    if not variant:
+        raise ValueError("SOTA_ITERATION variant missing")
+
+    evidence = doc.get("evidence")
+    if not isinstance(evidence, dict) or not evidence:
+        raise ValueError("SOTA_ITERATION evidence missing")
+    verified: dict[str, str] = {}
+    for rel, expected in evidence.items():
+        rel = str(rel)
+        path = (ws / rel).resolve()
+        try:
+            path.relative_to(ws)
+        except ValueError as exc:
+            raise ValueError(f"evidence path escapes workspace: {rel}") from exc
+        if not path.is_file():
+            raise ValueError(f"evidence file missing: {rel}")
+        actual = _sha256_file(path)
+        expected_clean = str(expected).removeprefix("sha256:")
+        if actual != expected_clean:
+            raise ValueError(f"evidence hash mismatch: {rel}")
+        verified[rel] = actual
+
+    leg_specs = doc.get("legs")
+    if not isinstance(leg_specs, dict) or not leg_specs:
+        raise ValueError("SOTA_ITERATION legs missing")
+    benches = {b.get("name") for b in target.get("benchmarks", []) if isinstance(b, dict)}
+    legs: dict[str, dict] = {}
+    for name, spec in leg_specs.items():
+        if name not in benches:
+            raise ValueError(f"undeclared benchmark: {name}")
+        if not isinstance(spec, dict):
+            raise ValueError(f"leg {name} must be an object")
+        rel = str(spec.get("evidence") or "")
+        if rel not in verified:
+            raise ValueError(f"leg {name} references unverified evidence: {rel}")
+        metric = str(spec.get("metric") or "")
+        if not metric:
+            raise ValueError(f"leg {name} metric missing")
+        data = json.loads((ws / rel).read_text(encoding="utf-8"))
+        score = _metric_value(data, metric)
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+            raise ValueError(f"leg {name} score is not a finite number")
+        leg = {"score": float(score)}
+        ci_metric = str(spec.get("ci_metric") or "")
+        if ci_metric:
+            ci = _metric_value(data, ci_metric)
+            if (not isinstance(ci, list) or len(ci) != 2
+                    or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in ci)):
+                raise ValueError(f"leg {name} CI must be two numbers")
+            leg["ci"] = [float(ci[0]), float(ci[1])]
+        legs[name] = leg
+
+    validated = {
+        "variant": variant,
+        "target_sha256": target_hash,
+        "evidence": verified,
+        "legs": legs,
+        "note": str(doc.get("note") or "")[:400],
+    }
+    out = ws / VALIDATED_REL
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(validated, indent=2, ensure_ascii=False), encoding="utf-8")
+    return record_iteration(ws, variant, legs, note=validated["note"])
 
 
 def status(ws: Path) -> dict:

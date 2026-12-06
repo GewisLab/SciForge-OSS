@@ -31,6 +31,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KERNEL_DIR = REPO_ROOT / "kernel"
 
+# Loopback tests must never be routed through a developer's corporate proxy.
+_REQ_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 if sys.version_info < (3, 10):
     pytest.skip("kernel requires Python >= 3.10 (X | Y syntax)", allow_module_level=True)
 
@@ -70,7 +73,7 @@ def _req(url: str, method: str = "GET", body=None, token: str | None = None):
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with _REQ_OPENER.open(req, timeout=10) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -78,6 +81,21 @@ def _req(url: str, method: str = "GET", body=None, token: str | None = None):
         except Exception:
             payload = {}
         return e.code, payload
+
+
+def test_http_loopback_ignores_environment_proxy(tmp_path: Path, monkeypatch):
+    d = _daemon(tmp_path)
+    srv, base = _start_http(d)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    try:
+        code, body = _req(base + "/health")
+        assert code == 200 and body["ok"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def _pending_ws(tmp_path: Path, rid: str = "RID"):

@@ -7,6 +7,8 @@ Supports:
   - ``lean``: optional Lean 4 typechecker backend (when `lean` CLI is on PATH)
   - ``auto``: selects the richest backend available for the input specification
 
+This CLI checks declared obligations; it does not search for proofs or tactics.
+
 Outputs JSON conforming to ``skills/shared-references/schemas/PROOF_AUDIT.schema.json``.
 """
 from __future__ import annotations
@@ -179,6 +181,8 @@ def verify_spec(spec: dict[str, Any], *, backend: str = "auto",
         "trace_path": ".sciforge/verdicts/PROOF_AUDIT.trace.json",
         "reviewer_model": f"formal-verifier:{chosen}",
         "reviewer_reasoning": "deterministic_symbolic_or_smt_check",
+        "proof_search": False,
+        "verification_scope": "declared_obligations_only",
         "generated_at": _utc_now(),
     }
 

@@ -90,7 +90,9 @@ This skill DOES:
 
 ## Configuration
 
-Read from `AGENT_DOC.md`:
+Read from `.sciforge/RUNSTATE.json` (`flags.quality_gate`, `flags.retry_counters`,
+`flags.max_retries`) when present; otherwise use the fail-closed defaults below
+and record `config_source: defaults` in the output:
 
 ```yaml
 QUALITY_GATE:
@@ -120,7 +122,7 @@ If any RETRY_COUNTERS field is missing, default to 0.
 
 ## Step 0: Load DISCIPLINE_CONTEXT
 
-Read `AGENT_DOC.md` for `DISCIPLINE_CONTEXT` block. In OSS, this is **always** `general` (see [`discipline-context.md`](../../shared-references/discipline-context.md)). There is no overlay to load — the universal QF-G* and SD-G* checks are inlined below.
+Set `DISCIPLINE_CONTEXT = general` directly. OSS is discipline-agnostic (see [`discipline-context.md`](../../shared-references/discipline-context.md)); there is no overlay to load. The universal QF-G* and SD-G* checks are inlined below.
 
 ## Phase 1: Stagnation Gate
 
@@ -304,7 +306,7 @@ The quality gate produces a single verdict:
 ```
 /quality-gate
     ├── Phase 1: Stagnation Detection
-    │     └: Reads AGENT_DOC.md RETRY_COUNTERS + MAX_RETRIES
+    │     └: Reads RUNSTATE flags / event-log retry counts + defaults
     │     └: Produces STAGNATION_REPORT.md
     ├── Phase 2: Quality Floor (Universal QF-G1~G9)
     │     └: No overlay — checks inlined in this SKILL.md
