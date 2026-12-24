@@ -51,6 +51,10 @@ jobs:
             echo "No changes."
             exit 0
           fi
+          if git diff --cached --quiet; then
+            echo "Nothing staged; skip."
+            exit 0
+          fi
           git config user.name "GewisLab Mirror Bot"
           git config user.email "1832259@aliyun.com"
           git commit -m "mirror: sync from AtomGit"
