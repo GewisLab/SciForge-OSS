@@ -2,6 +2,8 @@ name: Mirror from AtomGit
 
 # AtomGit (https://atomgit.com/GewisLab/SciForge-OSS) is the primary repository.
 # This workflow periodically pulls its default branch into the GitHub mirror.
+# README localization: AtomGit keeps README.md (Chinese) + README.en.md;
+# GitHub defaults to README.md (English, from README.en.md) and keeps README.zh.md.
 on:
   schedule:
     - cron: "23 */6 * * *"
@@ -23,7 +25,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: master
 
       - name: Fetch AtomGit primary
         run: |
@@ -31,10 +32,26 @@ jobs:
           git remote remove atomgit 2>/dev/null || true
           git remote add atomgit https://atomgit.com/GewisLab/SciForge-OSS.git
           git fetch --no-tags atomgit "+refs/heads/master:refs/remotes/atomgit/master"
+          git fetch --no-tags origin "master:refs/remotes/origin/master"
 
-      - name: Fast-forward mirror
+      - name: Build mirror tree with English README default
         run: |
           set -euo pipefail
-          git checkout master
-          git reset --hard refs/remotes/atomgit/master
-          git push origin master --force-with-lease
+          git checkout -B mirror-sync "refs/remotes/atomgit/master"
+          if [ -f README.en.md ]; then
+            if [ -f README.md ]; then cp README.md README.zh.md; fi
+            cp README.en.md README.md
+          fi
+          git add -A
+
+      - name: Push if changed
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet "refs/remotes/origin/master"; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name "GewisLab Mirror Bot"
+          git config user.email "1832259@aliyun.com"
+          git commit -m "mirror: sync from AtomGit"
+          git push origin "HEAD:master" --force
